@@ -1,0 +1,505 @@
+using System.ComponentModel;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace BPMusic;
+
+public partial class MainWindow : Window
+{
+    private sealed record TrackRow(string Path)
+    {
+        public string Title => System.IO.Path.GetFileNameWithoutExtension(Path);
+        public string Format => System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant();
+    }
+
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly PlaylistPlayer _player = new();
+    private readonly PlayerSettings _settings;
+    private readonly DispatcherTimer _playbackTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private static readonly Brush ConnectedBrush = Brushes.LightGreen;
+    private static readonly Brush WaitingBrush = Brushes.SandyBrown;
+    private Task? _monitor;
+    private IReadOnlyDictionary<GameStage, string>? _demoMusic;
+    private GameStage _liveStage;
+    private GameStage _stage;
+    private GameStage? _automaticSource;
+    private GameStage? _previewSource;
+    private string _connection = "等待英雄联盟客户端";
+    private string? _settingsError;
+    private string? _notice;
+    private bool _importing;
+    private bool _ready;
+    private bool _demo;
+    private bool _closing;
+    private bool _dirty;
+
+    public MainWindow()
+    {
+        _settings = PlayerSettings.Load(out _settingsError);
+        InitializeComponent();
+        PlayerThemes.Apply(Resources, _settings.Theme);
+        var themeTab = _settings.Theme switch
+        {
+            PlayerTheme.Worlds => WorldsTheme,
+            PlayerTheme.Msi => MsiTheme,
+            PlayerTheme.FirstStand => FirstStandTheme,
+            _ => ClientTheme
+        };
+        themeTab.IsChecked = true;
+        AutoPlayCheck.IsChecked = _settings.AutoPlay;
+        VolumeSlider.Value = _settings.Volume * 100;
+        VolumeLabel.Text = $"{VolumeSlider.Value:0}%";
+        _player.SetVolume(_settings.Volume);
+
+        PlaylistList.ItemsSource = GameStages.Playlists;
+        PlaylistList.SelectedItem = GameStages.Playlists.FirstOrDefault(option => option.Stage == _settings.SelectedPlaylist)
+            ?? GameStages.Playlists.FirstOrDefault(option => _settings.Tracks(option.Stage).Count > 0)
+            ?? GameStages.Playlists[0];
+        DemoStages.ItemsSource = GameStages.Demo;
+        DemoStages.SelectedIndex = 0;
+        _player.Changed += RenderPlayback;
+        _playbackTimer.Tick += (_, _) => RenderProgress();
+        _saveTimer.Tick += (_, _) => SaveSettings();
+        _ready = true;
+        RenderPlaylist();
+        RenderStage();
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        PlayerThemes.ApplyCaption(new WindowInteropHelper(this).Handle);
+    }
+
+    private void ThemeChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_ready || sender is not RadioButton { Tag: PlayerTheme theme })
+            return;
+
+        _settings.Theme = theme;
+        PlayerThemes.Apply(Resources, theme);
+        ScheduleSave();
+    }
+
+    private void WindowLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_monitor is not null)
+            return;
+        if (_settings.NeedsPlaylistMigrationSave)
+        {
+            _dirty = true;
+            SaveSettings();
+        }
+        _playbackTimer.Start();
+        _monitor = MonitorAsync(_shutdown.Token);
+    }
+
+    private async Task MonitorAsync(CancellationToken cancellationToken)
+    {
+        using var client = new LeagueClient();
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                (_liveStage, _connection) = await Task.Run(() => client.PollAsync(cancellationToken), cancellationToken);
+                if (!_demo)
+                    ApplyStage(_liveStage);
+                await Task.Delay(_liveStage == GameStage.Disconnected ? 2000 : 1000, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private void ApplyStage(GameStage stage)
+    {
+        bool stageChanged = _stage != stage;
+        bool sameLobbyPlaylist = _stage is GameStage.Lobby or GameStage.Queue
+            && stage is GameStage.Lobby or GameStage.Queue;
+        _stage = stage;
+        if (stageChanged && !sameLobbyPlaylist)
+        {
+            _notice = null;
+            if (_previewSource is not null && (_settings.AutoPlay || _demo || stage == GameStage.InGame))
+            {
+                _previewSource = null;
+                _player.Stop();
+            }
+            if (_settings.AutoPlay || _demo || stage == GameStage.InGame)
+                StartAutomatic();
+        }
+        RenderStage();
+    }
+
+    private void StartAutomatic(bool force = false)
+    {
+        GameStage? source = _stage switch
+        {
+            GameStage.Lobby or GameStage.Queue => GameStage.Lobby,
+            GameStage.Ban when !_demo && _settings.Tracks(GameStage.Ban).Count == 0 => GameStage.Pick,
+            GameStage.Ban or GameStage.Pick or GameStage.Results => _stage,
+            _ => null
+        };
+        if (!force && _automaticSource == source && _previewSource is null)
+            return;
+
+        _automaticSource = source;
+        _previewSource = null;
+        if (source is not { } playlist)
+        {
+            _player.Stop();
+            return;
+        }
+
+        if (_demo && _demoMusic?.TryGetValue(playlist, out var demoTrack) == true)
+            _player.Start(new[] { demoTrack });
+        else
+            _player.StartRandom(_settings.Tracks(playlist));
+    }
+
+    private async void ToggleDemo(object sender, RoutedEventArgs e)
+    {
+        if (_demo)
+        {
+            _demo = false;
+            _previewSource = null;
+            _automaticSource = null;
+            _notice = null;
+            _player.Stop();
+            DemoButton.Content = "演示模式";
+            DemoPanel.Visibility = Visibility.Collapsed;
+            AutoPlayCheck.IsEnabled = true;
+            AutoPlayCheck.IsChecked = _settings.AutoPlay;
+            ApplyStage(_liveStage);
+            if (_settings.AutoPlay)
+                StartAutomatic();
+            return;
+        }
+
+        DemoButton.IsEnabled = false;
+        try
+        {
+            _demoMusic ??= await Task.Run(DemoMusic.Prepare);
+            if (_closing)
+                return;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _notice = "无法准备演示音频。";
+            RenderPlayback();
+            return;
+        }
+        finally
+        {
+            DemoButton.IsEnabled = true;
+        }
+
+        _demo = true;
+        _notice = null;
+        DemoButton.Content = "退出演示";
+        DemoPanel.Visibility = Visibility.Visible;
+        AutoPlayCheck.IsChecked = true;
+        AutoPlayCheck.IsEnabled = false;
+        DemoStages.SelectedIndex = 0;
+        ApplyStage(GameStage.Lobby);
+        StartAutomatic(force: true);
+    }
+
+    private void DemoStageChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_demo && DemoStages.SelectedItem is StageOption option)
+            ApplyStage(option.Stage);
+    }
+
+    private void AutoPlayChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_ready || _demo || _settings.AutoPlay == (AutoPlayCheck.IsChecked == true))
+            return;
+        _settings.AutoPlay = AutoPlayCheck.IsChecked == true;
+        _notice = null;
+        ScheduleSave();
+        if (_settings.AutoPlay)
+            StartAutomatic(force: true);
+        else if (_automaticSource is not null)
+        {
+            _automaticSource = null;
+            _player.Stop();
+        }
+        RenderPlayback();
+    }
+
+    private void RenderStage()
+    {
+        StageLabel.Text = GameStages.Label(_stage);
+        ConnectionLabel.Text = _demo ? "演示模式 · 模拟客户端" : _connection;
+        StatusDot.Fill = _demo || _liveStage != GameStage.Disconnected ? ConnectedBrush : WaitingBrush;
+        RenderPlayback();
+    }
+
+    private void RenderPlayback()
+    {
+        var track = _player.CurrentTrack;
+        TrackLabel.Text = track is not null
+            ? Path.GetFileNameWithoutExtension(track)
+            : _stage == GameStage.InGame ? "对局中 · 音乐已停止" : "暂无播放";
+        TrackLabel.ToolTip = track;
+        PlayButton.Content = _player.IsPlaying ? "暂停" : "播放";
+        PlayButton.IsEnabled = _stage != GameStage.InGame && (track is not null || TrackList.Items.Count > 0);
+        PreviousButton.IsEnabled = NextButton.IsEnabled = track is not null;
+        HintLabel.Text = _importing ? "正在导入音乐…" : _settingsError ?? _notice ?? _player.Error ?? (_demo
+            ? "切换右上角的模拟阶段，试听内置音乐并体验自动停播。"
+            : _stage == GameStage.Disconnected
+                ? "登录英雄联盟后会自动连接。双击歌单里的歌曲也可以手动试听。"
+                : _stage == GameStage.InGame
+                    ? "退出对局后会自动切到结算歌单。"
+                    : _settings.AutoPlay && track is null
+                        ? "当前阶段的歌单为空。添加音乐后会自动播放。"
+                        : "双击歌单里的歌曲可以手动试听。");
+        RenderProgress();
+    }
+
+    private void RenderProgress()
+    {
+        var duration = _player.Duration;
+        var position = _player.Position;
+        TrackProgress.Value = duration > TimeSpan.Zero ? Math.Clamp(position.TotalSeconds / duration.TotalSeconds, 0, 1) : 0;
+        TimeLabel.Text = $"{FormatTime(position)} / {FormatTime(duration)}";
+    }
+
+    private static string FormatTime(TimeSpan time) => $"{(int)time.TotalMinutes}:{time.Seconds:00}";
+
+    private GameStage EditedPlaylist => (PlaylistList.SelectedItem as StageOption)?.Stage ?? GameStage.Lobby;
+
+    private void PlaylistChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready)
+            return;
+        _notice = null;
+        _settings.SelectedPlaylist = EditedPlaylist;
+        ScheduleSave();
+        RenderPlaylist();
+        RenderPlayback();
+    }
+
+    private void RenderPlaylist(string? selected = null)
+    {
+        var rows = _settings.Tracks(EditedPlaylist).Select(path => new TrackRow(path)).ToArray();
+        TrackList.ItemsSource = rows;
+        TrackList.SelectedItem = rows.FirstOrDefault(row => row.Path == selected);
+        PlaylistHeading.Text = $"{GameStages.PlaylistLabel(EditedPlaylist)}歌单 · {rows.Length} 首";
+        EmptyPlaylist.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        RemoveButton.IsEnabled = TrackList.SelectedItem is not null;
+    }
+
+    private void TrackSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        RemoveButton.IsEnabled = TrackList.SelectedItem is not null;
+    }
+
+    private async void AddTracks(object sender, RoutedEventArgs e)
+    {
+        var stage = EditedPlaylist;
+        var dialog = new OpenFileDialog
+        {
+            Title = $"添加音乐到{GameStages.PlaylistLabel(stage)}歌单",
+            Multiselect = true,
+            Filter = AudioImporter.FileFilter
+        };
+        if (dialog.ShowDialog(this) == true)
+            await ImportTracksAsync(stage, dialog.FileNames);
+    }
+
+    private void AudioDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = !_importing && e.Data.GetData(DataFormats.FileDrop) is string[] paths
+            && paths.Any(AudioImporter.IsPlayablePath)
+            ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private async void AudioDropped(object sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] paths)
+            await ImportTracksAsync(EditedPlaylist, paths);
+    }
+
+    private async Task ImportTracksAsync(GameStage stage, string[] paths)
+    {
+        if (_importing)
+            return;
+
+        _importing = true;
+        AddTracksButton.IsEnabled = false;
+        RenderPlayback();
+        AudioImportResult result;
+        try
+        {
+            var cancellationToken = _shutdown.Token;
+            result = await Task.Run(() => AudioImporter.Import(paths, cancellationToken), cancellationToken);
+        }
+        catch (OperationCanceledException) when (_closing)
+        {
+            return;
+        }
+        finally
+        {
+            _importing = false;
+            AddTracksButton.IsEnabled = true;
+        }
+
+        if (_closing)
+            return;
+
+        var tracks = _settings.Tracks(stage);
+        var existing = new HashSet<string>(tracks, StringComparer.OrdinalIgnoreCase);
+        var added = result.Tracks.Where(existing.Add).ToArray();
+        if (added.Length > 0)
+        {
+            tracks.AddRange(added);
+            UpdatePlaylist(stage, added[0]);
+        }
+
+        _notice = added.Length == 0 ? "没有添加新曲目。" : $"已添加 {added.Length} 首到{GameStages.PlaylistLabel(stage)}歌单。";
+        if (result.Errors.Count > 0)
+            _notice += $" {result.Errors.Count} 个文件导入失败。{result.Errors[0]}";
+        RenderPlayback();
+    }
+
+    private void ShowAbout(object sender, RoutedEventArgs e)
+    {
+        MessageBox.Show(this,
+            "BP Music isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.",
+            "关于 BP Music", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void RemoveTrack(object sender, RoutedEventArgs e)
+    {
+        if (TrackList.SelectedItem is not TrackRow track)
+            return;
+        _settings.Tracks(EditedPlaylist).Remove(track.Path);
+        UpdatePlaylist(EditedPlaylist, null);
+    }
+
+    private void UpdatePlaylist(GameStage stage, string? selected)
+    {
+        _notice = null;
+        if (stage == EditedPlaylist)
+            RenderPlaylist(selected);
+        _dirty = true;
+        SaveSettings();
+
+        bool banSourceChanged = _stage == GameStage.Ban && stage == GameStage.Ban;
+        if (!_demo && _settings.AutoPlay && _previewSource is null
+            && (stage == _automaticSource || banSourceChanged))
+        {
+            if (banSourceChanged && (_settings.Tracks(GameStage.Ban).Count == 0
+                || _automaticSource != GameStage.Ban))
+                StartAutomatic();
+            else
+                _player.UpdateTracks(_settings.Tracks(stage), randomStart: true);
+        }
+        else if (_previewSource == stage)
+        {
+            _player.UpdateTracks(_settings.Tracks(stage));
+        }
+        RenderPlayback();
+    }
+
+    private void TrackDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source
+            && ItemsControl.ContainerFromElement(TrackList, source) is ListBoxItem)
+            PlaySelected();
+    }
+
+    private void TrackKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+            return;
+        PlaySelected();
+        e.Handled = true;
+    }
+
+    private void PlaySelected()
+    {
+        if (_stage == GameStage.InGame || TrackList.Items.Count == 0)
+            return;
+        _notice = null;
+        _previewSource = EditedPlaylist;
+        _automaticSource = null;
+        _player.Start(_settings.Tracks(EditedPlaylist), Math.Max(0, TrackList.SelectedIndex));
+    }
+
+    private void ToggleTrack(object sender, RoutedEventArgs e)
+    {
+        if (_player.CurrentTrack is null)
+            PlaySelected();
+        else
+            _player.Toggle();
+    }
+
+    private void PreviousTrack(object sender, RoutedEventArgs e) => _player.Step(-1);
+
+    private void NextTrack(object sender, RoutedEventArgs e) => _player.Step(1);
+
+    private void VolumeChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_ready)
+            return;
+        _settings.Volume = e.NewValue / 100;
+        VolumeLabel.Text = $"{e.NewValue:0}%";
+        _player.SetVolume(_settings.Volume);
+        ScheduleSave();
+    }
+
+    private void ScheduleSave()
+    {
+        _dirty = true;
+        _saveTimer.Stop();
+        _saveTimer.Start();
+    }
+
+    private void SaveSettings()
+    {
+        _saveTimer.Stop();
+        if (!_dirty)
+            return;
+        try
+        {
+            _settings.Save();
+            _dirty = false;
+            _settingsError = null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _settingsError = "无法保存歌单设置。";
+        }
+        if (!_closing)
+            RenderPlayback();
+    }
+
+    private void WindowClosing(object? sender, CancelEventArgs e)
+    {
+        SaveSettings();
+        if (_dirty && MessageBox.Show(this, "歌单改动还未保存。仍要关闭播放器吗？", "保存失败",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        _closing = true;
+        _shutdown.Cancel();
+        _playbackTimer.Stop();
+        _player.Dispose();
+    }
+}

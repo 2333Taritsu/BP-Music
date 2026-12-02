@@ -1,0 +1,185 @@
+<Window x:Class="BPMusic.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:BPMusic"
+        Title="BP Music" Icon="Assets/Player.ico"
+        Width="1000" Height="680" MinWidth="760" MinHeight="585"
+        WindowStartupLocation="CenterScreen" Background="{DynamicResource WindowBrush}"
+        Foreground="{DynamicResource TextBrush}" FontFamily="Segoe UI Variable, Microsoft YaHei UI" FontSize="14"
+        UseLayoutRounding="True" Loaded="WindowLoaded" Closing="WindowClosing">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="PlayerStyles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Margin="26,16,26,17">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="46"/>
+            <RowDefinition Height="51"/>
+            <RowDefinition Height="176"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="关于" Click="ShowAbout"
+                    VerticalAlignment="Center" Margin="8,0,0,0"/>
+            <Button x:Name="DemoButton" DockPanel.Dock="Right" Content="演示模式" Click="ToggleDemo"
+                    VerticalAlignment="Center" Margin="14,0,0,0"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="#E8AE69" Margin="0,0,8,0"/>
+                <TextBlock x:Name="ConnectionLabel" Text="等待英雄联盟客户端" FontSize="12"
+                           Foreground="{DynamicResource MutedBrush}"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal">
+                <Image Source="Assets/PlayerMark.png" Width="40" Height="40" Margin="0,0,11,0"/>
+                <TextBlock Text="BP Music" FontSize="25" FontWeight="SemiBold"/>
+            </StackPanel>
+        </DockPanel>
+
+        <DockPanel Grid.Row="1" Margin="0,7,0,9">
+            <StackPanel x:Name="DemoPanel" DockPanel.Dock="Right" Orientation="Horizontal"
+                        Visibility="Collapsed" VerticalAlignment="Center" Margin="12,0,0,0">
+                <TextBlock Text="模拟阶段" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,0,7,0"/>
+                <ComboBox x:Name="DemoStages" DisplayMemberPath="Label" MinHeight="26" MinWidth="88"
+                          SelectionChanged="DemoStageChanged" AutomationProperties.Name="模拟阶段"/>
+            </StackPanel>
+            <Border BorderBrush="{DynamicResource OutlineBrush}" BorderThickness="0,0,0,1">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="ClientTheme" Style="{StaticResource ThemeTab}" Content="古金"
+                                 GroupName="Appearance" Tag="{x:Static local:PlayerTheme.Client}" Checked="ThemeChanged"/>
+                    <RadioButton x:Name="WorldsTheme" Style="{StaticResource ThemeTab}" Content="银蓝"
+                                 GroupName="Appearance" Tag="{x:Static local:PlayerTheme.Worlds}" Checked="ThemeChanged"/>
+                    <RadioButton x:Name="MsiTheme" Style="{StaticResource ThemeTab}" Content="绯红"
+                                 GroupName="Appearance" Tag="{x:Static local:PlayerTheme.Msi}" Checked="ThemeChanged"/>
+                    <RadioButton x:Name="FirstStandTheme" Style="{StaticResource ThemeTab}" Content="荧绿"
+                                 GroupName="Appearance" Tag="{x:Static local:PlayerTheme.FirstStand}" Checked="ThemeChanged"/>
+                </StackPanel>
+            </Border>
+        </DockPanel>
+
+        <Border Grid.Row="2" Background="{DynamicResource HeroBrush}" BorderBrush="{DynamicResource OutlineBrush}"
+                BorderThickness="1" CornerRadius="4" ClipToBounds="True">
+            <Grid>
+                <Border Width="3" HorizontalAlignment="Left" Background="{DynamicResource AccentBrush}"/>
+                <Image Source="{DynamicResource HeroArt}" Stretch="Uniform" Width="430" HorizontalAlignment="Right"
+                       Margin="0,0,-12,0" IsHitTestVisible="False"/>
+                <Grid Margin="23,15,220,15">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel LastChildFill="True">
+                        <CheckBox x:Name="AutoPlayCheck" DockPanel.Dock="Right" Content="跟随游戏"
+                                  VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"
+                                  Checked="AutoPlayChanged" Unchecked="AutoPlayChanged"/>
+                        <StackPanel Orientation="Horizontal">
+                            <Path Data="M 0,4 L 4,0 L 8,4 L 4,8 Z" Fill="{DynamicResource AccentBrush}"
+                                  VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBlock x:Name="StageLabel" Text="等待客户端"
+                                       Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <TextBlock Grid.Row="1" x:Name="TrackLabel" Text="暂无播放" FontSize="28" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" Margin="0,3,7,5"/>
+                    <DockPanel Grid.Row="2" Margin="0,0,0,11">
+                        <TextBlock x:Name="TimeLabel" DockPanel.Dock="Right" Text="0:00 / 0:00"
+                                   Foreground="{DynamicResource MutedBrush}" FontFamily="Bahnschrift"
+                                   FontSize="12" Margin="13,0,0,0"/>
+                        <ProgressBar x:Name="TrackProgress" Height="3" Minimum="0" Maximum="1"
+                                     AutomationProperties.Name="播放进度"/>
+                    </DockPanel>
+                    <DockPanel Grid.Row="3" LastChildFill="False">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="音量" Foreground="{DynamicResource MutedBrush}" Margin="0,0,8,0"/>
+                            <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" Width="92"
+                                    AutomationProperties.Name="音量" ValueChanged="VolumeChanged"/>
+                            <TextBlock x:Name="VolumeLabel" Width="39" Foreground="{DynamicResource TextBrush}"
+                                       TextAlignment="Right" FontFamily="Bahnschrift"/>
+                        </StackPanel>
+                        <Button x:Name="PreviousButton" Content="上一首" Click="PreviousTrack" Margin="0,0,7,0"/>
+                        <Button x:Name="PlayButton" Content="播放" Click="ToggleTrack" MinWidth="74" Margin="0,0,7,0"
+                                Style="{StaticResource AccentButton}"/>
+                        <Button x:Name="NextButton" Content="下一首" Click="NextTrack"/>
+                    </DockPanel>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="3" Margin="0,14,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="190"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border CornerRadius="4" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource OutlineBrush}"
+                    BorderThickness="1" Padding="11,12">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="阶段歌单" FontSize="14" FontWeight="SemiBold"
+                               Foreground="{DynamicResource MutedBrush}" Margin="10,4,0,11"/>
+                    <ListBox x:Name="PlaylistList" DisplayMemberPath="Label" Background="Transparent"
+                             BorderThickness="0" SelectionChanged="PlaylistChanged" AutomationProperties.Name="阶段歌单"/>
+                </DockPanel>
+            </Border>
+            <Border Grid.Column="2" CornerRadius="4" Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource OutlineBrush}" BorderThickness="1" Padding="16,12">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,9">
+                        <Button x:Name="RemoveButton" DockPanel.Dock="Right" Content="移除" Click="RemoveTrack" Margin="7,0,0,0"/>
+                        <Button x:Name="AddTracksButton" DockPanel.Dock="Right" Content="添加音乐" Click="AddTracks"
+                                Style="{StaticResource AccentButton}"/>
+                        <TextBlock x:Name="PlaylistHeading" FontSize="18" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
+                    </DockPanel>
+                    <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource OutlineBrush}"
+                            Margin="0,0,0,5"/>
+                    <Grid x:Name="TrackArea" AllowDrop="True" DragOver="AudioDragOver" Drop="AudioDropped">
+                        <ListBox x:Name="TrackList" Background="Transparent" BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 SelectionChanged="TrackSelectionChanged" MouseDoubleClick="TrackDoubleClick"
+                                 KeyDown="TrackKeyDown" AutomationProperties.Name="歌曲">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid ToolTip="{Binding Path}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="26"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="48"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Path Data="M 2,7 L 2,11 M 6,4 L 6,14 M 10,1 L 10,17 M 14,5 L 14,13"
+                                              Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.25"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"
+                                              Opacity=".8"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Format}" Foreground="{DynamicResource MutedBrush}"
+                                                   FontFamily="Bahnschrift" FontSize="11" TextAlignment="Right" Margin="6,0,0,0"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <Border x:Name="EmptyPlaylist" BorderBrush="{DynamicResource OutlineBrush}" BorderThickness="1"
+                                CornerRadius="3" Background="{DynamicResource WindowBrush}" IsHitTestVisible="False" Margin="0,4,0,0">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Path Data="M 3,13 L 3,19 M 9,8 L 9,24 M 15,2 L 15,30 M 21,9 L 21,23 M 27,13 L 27,19"
+                                      Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.6"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center"
+                                      Margin="0,0,0,10"/>
+                                <TextBlock Text="歌单还没有音乐" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                <TextBlock Text="点击「添加音乐」或将音频拖到这里" Foreground="{DynamicResource MutedBrush}"
+                                           Margin="0,5,0,0" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <TextBlock Grid.Row="4" x:Name="HintLabel" Foreground="{DynamicResource MutedBrush}"
+                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                   Margin="1,10,1,0" FontSize="12"/>
+    </Grid>
+</Window>
