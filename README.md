@@ -12,7 +12,7 @@ Windows 桌面播放器，可随《英雄联盟》客户端状态自动切换本
 
 程序对本机 League Client API 发起两种只读请求。游戏阶段来自 `GET /lol-gameflow/v1/gameflow-phase`。选人时通过 `GET /lol-champ-select/v1/session` 区分禁用和选人。连接凭据在运行时从客户端的 lockfile、启动参数或当前 WeGame 客户端的本机启动日志读取，仅用于向 `127.0.0.1` 发请求。播放器使用 Riot 公开的根证书校验连接。
 
-歌单保存本地文件路径，存放在 `%LocalAppData%\BPMusic`。导入的音频由播放器从原路径读取。分享问题反馈时请省略歌单路径、客户端日志和 lockfile。
+歌单保存在 `%USERPROFILE%\.bp-music\playlists.json`。添加或移除曲目时立即保存，每次启动自动读取。主文件损坏时会尝试从同目录的 `playlists.backup.json` 恢复。首次升级会读取旧版设置，并按阶段合并 Windows 应用重定向目录中可读取的 BP Music 歌单，保留各歌单内的顺序并去重。音频仍从原路径播放，移动硬盘暂时断开时歌单记录会保留。分享问题反馈时请省略歌单路径、客户端日志和 lockfile。
 
 League Client API 对第三方应用无官方支持。早期版本曾在一台 Windows 机器上验证国服 WeGame 大厅自动播放。不同客户端版本及其他区服的联动情况有待验证。[League Client API 文档](https://developer.riotgames.com/docs/lol#league-client-api)
 

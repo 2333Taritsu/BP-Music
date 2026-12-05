@@ -20,3 +20,5 @@ demo-v1/
 *.m4a
 *.aac
 *.wma
+playlists*.json
+preferences.json

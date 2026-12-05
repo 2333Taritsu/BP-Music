@@ -12,6 +12,33 @@ namespace BPMusic;
 
 public partial class MainWindow : Window
 {
+    private sealed class PlaylistRow : INotifyPropertyChanged
+    {
+        private int _trackCount;
+
+        public PlaylistRow(StageOption option, int trackCount)
+        {
+            Stage = option.Stage;
+            Label = option.Label;
+            _trackCount = trackCount;
+        }
+
+        public GameStage Stage { get; }
+        public string Label { get; }
+
+        public int TrackCount
+        {
+            get => _trackCount;
+            set
+            {
+                _trackCount = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TrackCount)));
+            }
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+    }
+
     private sealed record TrackRow(string Path)
     {
         public string Title => System.IO.Path.GetFileNameWithoutExtension(Path);
@@ -21,6 +48,8 @@ public partial class MainWindow : Window
     private readonly CancellationTokenSource _shutdown = new();
     private readonly PlaylistPlayer _player = new();
     private readonly PlayerSettings _settings;
+    private readonly PlaylistLibrary _library;
+    private readonly PlaylistRow[] _playlists;
     private readonly DispatcherTimer _playbackTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private static readonly Brush ConnectedBrush = Brushes.LightGreen;
@@ -33,6 +62,7 @@ public partial class MainWindow : Window
     private GameStage? _previewSource;
     private string _connection = "等待英雄联盟客户端";
     private string? _settingsError;
+    private string? _libraryError;
     private string? _notice;
     private bool _importing;
     private bool _ready;
@@ -40,10 +70,13 @@ public partial class MainWindow : Window
     private bool _closing;
     private bool _dirty;
 
-    public MainWindow()
+    internal MainWindow(PlayerSettings settings, PlaylistLibrary library)
     {
-        _settings = PlayerSettings.Load(out _settingsError);
+        _settings = settings;
+        _library = library;
+        _libraryError = library.StartupMessage;
         InitializeComponent();
+        AddTracksButton.IsEnabled = _library.CanEdit;
         PlayerThemes.Apply(Resources, _settings.Theme);
         var themeTab = _settings.Theme switch
         {
@@ -58,10 +91,14 @@ public partial class MainWindow : Window
         VolumeLabel.Text = $"{VolumeSlider.Value:0}%";
         _player.SetVolume(_settings.Volume);
 
-        PlaylistList.ItemsSource = GameStages.Playlists;
-        PlaylistList.SelectedItem = GameStages.Playlists.FirstOrDefault(option => option.Stage == _settings.SelectedPlaylist)
-            ?? GameStages.Playlists.FirstOrDefault(option => _settings.Tracks(option.Stage).Count > 0)
-            ?? GameStages.Playlists[0];
+        _playlists = GameStages.Playlists
+            .Select(option => new PlaylistRow(option, _library.Tracks(option.Stage).Count))
+            .ToArray();
+        var lastPlaylist = _playlists.FirstOrDefault(row => row.Stage == _settings.SelectedPlaylist);
+        PlaylistList.ItemsSource = _playlists;
+        PlaylistList.SelectedItem = lastPlaylist is { TrackCount: > 0 }
+            ? lastPlaylist
+            : _playlists.FirstOrDefault(row => row.TrackCount > 0) ?? lastPlaylist ?? _playlists[0];
         DemoStages.ItemsSource = GameStages.Demo;
         DemoStages.SelectedIndex = 0;
         _player.Changed += RenderPlayback;
@@ -92,11 +129,6 @@ public partial class MainWindow : Window
     {
         if (_monitor is not null)
             return;
-        if (_settings.NeedsPlaylistMigrationSave)
-        {
-            _dirty = true;
-            SaveSettings();
-        }
         _playbackTimer.Start();
         _monitor = MonitorAsync(_shutdown.Token);
     }
@@ -144,7 +176,7 @@ public partial class MainWindow : Window
         GameStage? source = _stage switch
         {
             GameStage.Lobby or GameStage.Queue => GameStage.Lobby,
-            GameStage.Ban when !_demo && _settings.Tracks(GameStage.Ban).Count == 0 => GameStage.Pick,
+            GameStage.Ban when !_demo && _library.Tracks(GameStage.Ban).Count == 0 => GameStage.Pick,
             GameStage.Ban or GameStage.Pick or GameStage.Results => _stage,
             _ => null
         };
@@ -162,7 +194,7 @@ public partial class MainWindow : Window
         if (_demo && _demoMusic?.TryGetValue(playlist, out var demoTrack) == true)
             _player.Start(new[] { demoTrack });
         else
-            _player.StartRandom(_settings.Tracks(playlist));
+            _player.StartRandom(_library.Tracks(playlist));
     }
 
     private async void ToggleDemo(object sender, RoutedEventArgs e)
@@ -254,14 +286,14 @@ public partial class MainWindow : Window
         PlayButton.Content = _player.IsPlaying ? "暂停" : "播放";
         PlayButton.IsEnabled = _stage != GameStage.InGame && (track is not null || TrackList.Items.Count > 0);
         PreviousButton.IsEnabled = NextButton.IsEnabled = track is not null;
-        HintLabel.Text = _importing ? "正在导入音乐…" : _settingsError ?? _notice ?? _player.Error ?? (_demo
+        HintLabel.Text = _importing ? "正在导入音乐…" : _libraryError ?? _settingsError ?? _notice ?? _player.Error ?? (_demo
             ? "切换右上角的模拟阶段，试听内置音乐并体验自动停播。"
             : _stage == GameStage.Disconnected
                 ? "登录英雄联盟后会自动连接。双击歌单里的歌曲也可以手动试听。"
                 : _stage == GameStage.InGame
                     ? "退出对局后会自动切到结算歌单。"
                     : _settings.AutoPlay && track is null
-                        ? "当前阶段的歌单为空。添加音乐后会自动播放。"
+                        ? "游戏当前阶段没有可播放的音乐。"
                         : "双击歌单里的歌曲可以手动试听。");
         RenderProgress();
     }
@@ -276,7 +308,7 @@ public partial class MainWindow : Window
 
     private static string FormatTime(TimeSpan time) => $"{(int)time.TotalMinutes}:{time.Seconds:00}";
 
-    private GameStage EditedPlaylist => (PlaylistList.SelectedItem as StageOption)?.Stage ?? GameStage.Lobby;
+    private GameStage EditedPlaylist => (PlaylistList.SelectedItem as PlaylistRow)?.Stage ?? GameStage.Lobby;
 
     private void PlaylistChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -291,11 +323,16 @@ public partial class MainWindow : Window
 
     private void RenderPlaylist(string? selected = null)
     {
-        var rows = _settings.Tracks(EditedPlaylist).Select(path => new TrackRow(path)).ToArray();
+        var rows = _library.Tracks(EditedPlaylist).Select(path => new TrackRow(path)).ToArray();
         TrackList.ItemsSource = rows;
         TrackList.SelectedItem = rows.FirstOrDefault(row => row.Path == selected);
         PlaylistHeading.Text = $"{GameStages.PlaylistLabel(EditedPlaylist)}歌单 · {rows.Length} 首";
         EmptyPlaylist.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyPlaylistHint.Text = !_library.CanEdit
+            ? "歌单文件读取失败，详见窗口底部提示。"
+            : _library.HasTracks
+            ? "左侧显示其他阶段的曲目数，也可将音频拖到这里。"
+            : "点击「添加音乐」或将音频拖到这里。";
         RemoveButton.IsEnabled = TrackList.SelectedItem is not null;
     }
 
@@ -319,7 +356,7 @@ public partial class MainWindow : Window
 
     private void AudioDragOver(object sender, DragEventArgs e)
     {
-        e.Effects = !_importing && e.Data.GetData(DataFormats.FileDrop) is string[] paths
+        e.Effects = _library.CanEdit && !_importing && e.Data.GetData(DataFormats.FileDrop) is string[] paths
             && paths.Any(AudioImporter.IsPlayablePath)
             ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
@@ -334,7 +371,7 @@ public partial class MainWindow : Window
 
     private async Task ImportTracksAsync(GameStage stage, string[] paths)
     {
-        if (_importing)
+        if (!_library.CanEdit || _importing)
             return;
 
         _importing = true;
@@ -359,16 +396,20 @@ public partial class MainWindow : Window
         if (_closing)
             return;
 
-        var tracks = _settings.Tracks(stage);
+        var tracks = _library.Tracks(stage);
         var existing = new HashSet<string>(tracks, StringComparer.OrdinalIgnoreCase);
         var added = result.Tracks.Where(existing.Add).ToArray();
         if (added.Length > 0)
         {
-            tracks.AddRange(added);
+            if (!_library.TrySave(stage, tracks.Concat(added).ToList(), out _libraryError))
+            {
+                RenderPlayback();
+                return;
+            }
             UpdatePlaylist(stage, added[0]);
         }
 
-        _notice = added.Length == 0 ? "没有添加新曲目。" : $"已添加 {added.Length} 首到{GameStages.PlaylistLabel(stage)}歌单。";
+        _notice = added.Length == 0 ? "没有添加新曲目。" : $"已保存 {added.Length} 首到{GameStages.PlaylistLabel(stage)}歌单。";
         if (result.Errors.Count > 0)
             _notice += $" {result.Errors.Count} 个文件导入失败。{result.Errors[0]}";
         RenderPlayback();
@@ -385,31 +426,33 @@ public partial class MainWindow : Window
     {
         if (TrackList.SelectedItem is not TrackRow track)
             return;
-        _settings.Tracks(EditedPlaylist).Remove(track.Path);
-        UpdatePlaylist(EditedPlaylist, null);
+        var stage = EditedPlaylist;
+        var updated = _library.Tracks(stage).Where(path => path != track.Path).ToList();
+        if (_library.TrySave(stage, updated, out _libraryError))
+            UpdatePlaylist(stage, null);
+        else
+            RenderPlayback();
     }
 
     private void UpdatePlaylist(GameStage stage, string? selected)
     {
         _notice = null;
+        _playlists.First(row => row.Stage == stage).TrackCount = _library.Tracks(stage).Count;
         if (stage == EditedPlaylist)
             RenderPlaylist(selected);
-        _dirty = true;
-        SaveSettings();
-
         bool banSourceChanged = _stage == GameStage.Ban && stage == GameStage.Ban;
         if (!_demo && _settings.AutoPlay && _previewSource is null
             && (stage == _automaticSource || banSourceChanged))
         {
-            if (banSourceChanged && (_settings.Tracks(GameStage.Ban).Count == 0
+            if (banSourceChanged && (_library.Tracks(GameStage.Ban).Count == 0
                 || _automaticSource != GameStage.Ban))
                 StartAutomatic();
             else
-                _player.UpdateTracks(_settings.Tracks(stage), randomStart: true);
+                _player.UpdateTracks(_library.Tracks(stage), randomStart: true);
         }
         else if (_previewSource == stage)
         {
-            _player.UpdateTracks(_settings.Tracks(stage));
+            _player.UpdateTracks(_library.Tracks(stage));
         }
         RenderPlayback();
     }
@@ -436,7 +479,7 @@ public partial class MainWindow : Window
         _notice = null;
         _previewSource = EditedPlaylist;
         _automaticSource = null;
-        _player.Start(_settings.Tracks(EditedPlaylist), Math.Max(0, TrackList.SelectedIndex));
+        _player.Start(_library.Tracks(EditedPlaylist), Math.Max(0, TrackList.SelectedIndex));
     }
 
     private void ToggleTrack(object sender, RoutedEventArgs e)
@@ -481,7 +524,7 @@ public partial class MainWindow : Window
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            _settingsError = "无法保存歌单设置。";
+            _settingsError = "无法保存播放器偏好。";
         }
         if (!_closing)
             RenderPlayback();
@@ -490,7 +533,7 @@ public partial class MainWindow : Window
     private void WindowClosing(object? sender, CancelEventArgs e)
     {
         SaveSettings();
-        if (_dirty && MessageBox.Show(this, "歌单改动还未保存。仍要关闭播放器吗？", "保存失败",
+        if (_dirty && MessageBox.Show(this, "播放器偏好还未保存。仍要关闭播放器吗？", "保存失败",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
         {
             e.Cancel = true;

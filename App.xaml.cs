@@ -17,6 +17,9 @@ public partial class App : Application
         }
 
         base.OnStartup(e);
+        var (settings, library) = PlayerSettings.Load();
+        MainWindow = new MainWindow(settings, library);
+        MainWindow.Show();
     }
 
     protected override void OnExit(ExitEventArgs e)

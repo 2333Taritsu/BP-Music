@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BPMusic</AssemblyName>
+    <Version>0.1.1</Version>
     <PublishSingleFile>true</PublishSingleFile>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <ApplicationIcon>Assets\Player.ico</ApplicationIcon>

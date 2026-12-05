@@ -121,8 +121,18 @@
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="阶段歌单" FontSize="14" FontWeight="SemiBold"
                                Foreground="{DynamicResource MutedBrush}" Margin="10,4,0,11"/>
-                    <ListBox x:Name="PlaylistList" DisplayMemberPath="Label" Background="Transparent"
-                             BorderThickness="0" SelectionChanged="PlaylistChanged" AutomationProperties.Name="阶段歌单"/>
+                    <ListBox x:Name="PlaylistList" Background="Transparent"
+                             BorderThickness="0" SelectionChanged="PlaylistChanged" AutomationProperties.Name="阶段歌单">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding TrackCount, StringFormat={}{0} 首}"
+                                               Foreground="{DynamicResource MutedBrush}" Margin="8,0,0,0"/>
+                                    <TextBlock Text="{Binding Label}"/>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
                 </DockPanel>
             </Border>
             <Border Grid.Column="2" CornerRadius="4" Background="{DynamicResource SurfaceBrush}"
@@ -168,8 +178,8 @@
                                       Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.6"
                                       StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center"
                                       Margin="0,0,0,10"/>
-                                <TextBlock Text="歌单还没有音乐" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-                                <TextBlock Text="点击「添加音乐」或将音频拖到这里" Foreground="{DynamicResource MutedBrush}"
+                                <TextBlock Text="这个阶段还没有音乐" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                <TextBlock x:Name="EmptyPlaylistHint" Foreground="{DynamicResource MutedBrush}"
                                            Margin="0,5,0,0" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Border>
