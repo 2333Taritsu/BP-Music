@@ -39,7 +39,7 @@ public partial class MainWindow : Window
         public event PropertyChangedEventHandler? PropertyChanged;
     }
 
-    private sealed record TrackRow(string Path)
+    private sealed record TrackRow(string Path, bool IsMissing)
     {
         public string Title => System.IO.Path.GetFileNameWithoutExtension(Path);
         public string Format => System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant();
@@ -69,6 +69,7 @@ public partial class MainWindow : Window
     private bool _demo;
     private bool _closing;
     private bool _dirty;
+    private bool _updatingSetSelector;
 
     internal MainWindow(PlayerSettings settings, PlaylistLibrary library)
     {
@@ -77,6 +78,9 @@ public partial class MainWindow : Window
         _libraryError = library.StartupMessage;
         InitializeComponent();
         AddTracksButton.IsEnabled = _library.CanEdit;
+        PlaybackSetCombo.IsEnabled = _library.CanEdit;
+        CreateSetButton.IsEnabled = RenameSetButton.IsEnabled = DeleteSetButton.IsEnabled = _library.CanEdit;
+        RefreshPlaybackSetSelector();
         PlayerThemes.Apply(Resources, _settings.Theme);
         var themeTab = _settings.Theme switch
         {
@@ -131,6 +135,140 @@ public partial class MainWindow : Window
             return;
         _playbackTimer.Start();
         _monitor = MonitorAsync(_shutdown.Token);
+    }
+
+    private void WindowActivated(object? sender, EventArgs e)
+    {
+        if (!_ready)
+            return;
+
+        string? selectedPath = (TrackList.SelectedItem as TrackRow)?.Path;
+        RenderPlaylist(selectedPath);
+        RenderPlayback();
+    }
+
+    private void RefreshPlaybackSetSelector()
+    {
+        _updatingSetSelector = true;
+        PlaybackSetCombo.ItemsSource = _library.Sets;
+        PlaybackSetCombo.SelectedValue = _library.ActiveSetId;
+        DeleteSetButton.IsEnabled = _library.CanEdit && _library.Sets.Count > 1;
+        _updatingSetSelector = false;
+    }
+
+    private void PlaybackSetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready || _updatingSetSelector || PlaybackSetCombo.SelectedValue is not string setId
+            || setId == _library.ActiveSetId)
+            return;
+
+        if (!_library.TrySelectSet(setId, out _libraryError))
+        {
+            RefreshPlaybackSetSelector();
+            RenderPlayback();
+            return;
+        }
+        ActivatePlaybackSet();
+    }
+
+    private void ActivatePlaybackSet()
+    {
+        foreach (var row in _playlists)
+            row.TrackCount = _library.Tracks(row.Stage).Count;
+
+        _player.ResetRandomHistory();
+        _previewSource = null;
+        _automaticSource = null;
+        RenderPlaylist((TrackList.SelectedItem as TrackRow)?.Path);
+
+        if (_stage == GameStage.InGame)
+            _player.Stop();
+        else if (_demo || _settings.AutoPlay)
+            StartAutomatic(force: true);
+        else
+            _player.Stop();
+
+        _notice = $"已切换到「{_library.ActiveSetName}」。";
+        RenderPlayback();
+    }
+
+    private string? PromptForSetName(string title, string initialName)
+    {
+        var input = new TextBox { Text = initialName, Margin = new Thickness(0, 0, 0, 14), MinWidth = 300 };
+        var save = new Button { Content = "确定", IsDefault = true, MinWidth = 76, Margin = new Thickness(0, 0, 7, 0) };
+        var cancel = new Button { Content = "取消", IsCancel = true, MinWidth = 76 };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(save);
+        buttons.Children.Add(cancel);
+        var content = new StackPanel { Margin = new Thickness(18) };
+        content.Children.Add(new TextBlock { Text = "播放集名称", Margin = new Thickness(0, 0, 0, 6) });
+        content.Children.Add(input);
+        content.Children.Add(buttons);
+        var dialog = new Window
+        {
+            Title = title,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            Content = content
+        };
+        save.Click += (_, _) => dialog.DialogResult = true;
+        dialog.Loaded += (_, _) =>
+        {
+            input.Focus();
+            input.SelectAll();
+        };
+        return dialog.ShowDialog() == true ? input.Text : null;
+    }
+
+    private void CreatePlaybackSet(object sender, RoutedEventArgs e)
+    {
+        string? name = PromptForSetName("新建播放集", "新播放集");
+        if (name is null)
+            return;
+        if (!_library.TryCreateSet(name, out _libraryError))
+        {
+            RenderPlayback();
+            return;
+        }
+        RefreshPlaybackSetSelector();
+        ActivatePlaybackSet();
+    }
+
+    private void RenamePlaybackSet(object sender, RoutedEventArgs e)
+    {
+        string? name = PromptForSetName("重命名播放集", _library.ActiveSetName);
+        if (name is null)
+            return;
+        if (!_library.TryRenameActiveSet(name, out _libraryError))
+        {
+            RenderPlayback();
+            return;
+        }
+        RefreshPlaybackSetSelector();
+        _notice = $"播放集已重命名为「{_library.ActiveSetName}」。";
+        RenderPlayback();
+    }
+
+    private void DeletePlaybackSet(object sender, RoutedEventArgs e)
+    {
+        if (_library.Sets.Count < 2)
+        {
+            _notice = "至少需要保留一个播放集。";
+            RenderPlayback();
+            return;
+        }
+        if (MessageBox.Show(this, $"删除「{_library.ActiveSetName}」及其中的歌单？", "删除播放集",
+                MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+        if (!_library.TryDeleteActiveSet(out _libraryError))
+        {
+            RenderPlayback();
+            return;
+        }
+        RefreshPlaybackSetSelector();
+        ActivatePlaybackSet();
     }
 
     private async Task MonitorAsync(CancellationToken cancellationToken)
@@ -194,7 +332,7 @@ public partial class MainWindow : Window
         if (_demo && _demoMusic?.TryGetValue(playlist, out var demoTrack) == true)
             _player.Start(new[] { demoTrack });
         else
-            _player.StartRandom(_library.Tracks(playlist));
+            _player.StartRandom(_library.Tracks(playlist), playlist);
     }
 
     private async void ToggleDemo(object sender, RoutedEventArgs e)
@@ -323,10 +461,13 @@ public partial class MainWindow : Window
 
     private void RenderPlaylist(string? selected = null)
     {
-        var rows = _library.Tracks(EditedPlaylist).Select(path => new TrackRow(path)).ToArray();
+        var rows = _library.Tracks(EditedPlaylist)
+            .Select(path => new TrackRow(path, !File.Exists(path))).ToArray();
         TrackList.ItemsSource = rows;
         TrackList.SelectedItem = rows.FirstOrDefault(row => row.Path == selected);
-        PlaylistHeading.Text = $"{GameStages.PlaylistLabel(EditedPlaylist)}歌单 · {rows.Length} 首";
+        int missingCount = rows.Count(row => row.IsMissing);
+        PlaylistHeading.Text = $"{GameStages.PlaylistLabel(EditedPlaylist)}歌单 · {rows.Length} 首"
+            + (missingCount > 0 ? $" · {missingCount} 首文件缺失" : string.Empty);
         EmptyPlaylist.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyPlaylistHint.Text = !_library.CanEdit
             ? "歌单文件读取失败，详见窗口底部提示。"
@@ -334,11 +475,71 @@ public partial class MainWindow : Window
             ? "左侧显示其他阶段的曲目数，也可将音频拖到这里。"
             : "点击「添加音乐」或将音频拖到这里。";
         RemoveButton.IsEnabled = TrackList.SelectedItem is not null;
+        RelinkButton.IsEnabled = _library.CanEdit
+            && TrackList.SelectedItem is TrackRow { IsMissing: true };
     }
 
     private void TrackSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         RemoveButton.IsEnabled = TrackList.SelectedItem is not null;
+        RelinkButton.IsEnabled = _library.CanEdit
+            && TrackList.SelectedItem is TrackRow { IsMissing: true };
+    }
+
+    private void RelinkTrack(object sender, RoutedEventArgs e)
+    {
+        if (TrackList.SelectedItem is not TrackRow { IsMissing: true } track || !_library.CanEdit)
+            return;
+
+        var stage = EditedPlaylist;
+        var dialog = new OpenFileDialog
+        {
+            Title = $"为「{track.Title}」重新定位音频文件",
+            Multiselect = false,
+            Filter = AudioImporter.FileFilter
+        };
+        if (dialog.ShowDialog(this) != true)
+            return;
+
+        string replacement = Path.GetFullPath(dialog.FileName);
+        if (!AudioImporter.IsPlayablePath(replacement) || !File.Exists(replacement))
+        {
+            _notice = "所选文件无法使用，请重新选择支持的音频文件。";
+            RenderPlayback();
+            return;
+        }
+
+        var tracks = _library.Tracks(stage).ToList();
+        int index = tracks.FindIndex(path => string.Equals(path, track.Path, StringComparison.OrdinalIgnoreCase));
+        if (index < 0)
+            return;
+
+        int duplicateIndex = tracks.FindIndex(path => string.Equals(path, replacement, StringComparison.OrdinalIgnoreCase));
+        string notice;
+        if (duplicateIndex >= 0 && duplicateIndex != index)
+        {
+            tracks.RemoveAt(index);
+            notice = "该文件已在当前歌单中，已移除失效条目并保留现有曲目。";
+        }
+        else
+        {
+            tracks[index] = replacement;
+            notice = $"已将「{track.Title}」重新关联到所选文件。";
+        }
+
+        bool replacingCurrentTrack = (_previewSource == stage || (!_demo && _automaticSource == stage))
+            && duplicateIndex < 0
+            && string.Equals(_player.CurrentTrack, track.Path, StringComparison.OrdinalIgnoreCase);
+        if (_library.TrySave(stage, tracks, out _libraryError))
+        {
+            if (replacingCurrentTrack)
+                _player.Start(tracks, index);
+            UpdatePlaylist(stage, replacement);
+            _notice = notice;
+            RenderPlayback();
+        }
+        else
+            RenderPlayback();
     }
 
     private async void AddTracks(object sender, RoutedEventArgs e)
@@ -375,6 +576,7 @@ public partial class MainWindow : Window
             return;
 
         _importing = true;
+        PlaybackSetCombo.IsEnabled = CreateSetButton.IsEnabled = DeleteSetButton.IsEnabled = false;
         AddTracksButton.IsEnabled = false;
         RenderPlayback();
         AudioImportResult result;
@@ -390,6 +592,8 @@ public partial class MainWindow : Window
         finally
         {
             _importing = false;
+            PlaybackSetCombo.IsEnabled = CreateSetButton.IsEnabled = _library.CanEdit;
+            DeleteSetButton.IsEnabled = _library.CanEdit && _library.Sets.Count > 1;
             AddTracksButton.IsEnabled = true;
         }
 
@@ -448,7 +652,7 @@ public partial class MainWindow : Window
                 || _automaticSource != GameStage.Ban))
                 StartAutomatic();
             else
-                _player.UpdateTracks(_library.Tracks(stage), randomStart: true);
+                _player.UpdateTracks(_library.Tracks(stage), randomStage: stage);
         }
         else if (_previewSource == stage)
         {

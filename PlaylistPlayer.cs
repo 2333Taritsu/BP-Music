@@ -10,6 +10,7 @@ internal sealed class PlaylistPlayer : IDisposable
     private int _index;
     private int _failedTracks;
     private double _volume;
+    private readonly SceneTrackPicker _picker = new();
 
     public event Action? Changed;
     public string? CurrentTrack => _player is null ? null : _tracks[_index];
@@ -41,7 +42,19 @@ internal sealed class PlaylistPlayer : IDisposable
         OpenCurrent();
     }
 
-    public void StartRandom(IReadOnlyList<string> tracks) => Start(tracks, Random.Shared.Next(tracks.Count));
+    public void StartRandom(IReadOnlyList<string> tracks, GameStage stage)
+    {
+        int index = _picker.Pick(tracks, stage);
+        if (index < 0)
+        {
+            // Let the player report missing files when the list contains stale paths.
+            Start(tracks);
+            return;
+        }
+        Start(tracks, index);
+    }
+
+    public void ResetRandomHistory() => _picker.Reset();
 
     public void Step(int direction)
     {
@@ -53,7 +66,7 @@ internal sealed class PlaylistPlayer : IDisposable
         OpenCurrent();
     }
 
-    public void UpdateTracks(IReadOnlyList<string> tracks, bool randomStart = false)
+    public void UpdateTracks(IReadOnlyList<string> tracks, GameStage? randomStage = null)
     {
         if (CurrentTrack is { } current)
         {
@@ -66,8 +79,8 @@ internal sealed class PlaylistPlayer : IDisposable
                 return;
             }
         }
-        if (randomStart)
-            StartRandom(tracks);
+        if (randomStage is { } stage)
+            StartRandom(tracks, stage);
         else
             Start(tracks);
     }

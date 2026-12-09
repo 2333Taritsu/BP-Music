@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>BPMusic</AssemblyName>
-    <Version>0.1.1</Version>
+    <Version>0.2.0</Version>
     <PublishSingleFile>true</PublishSingleFile>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <ApplicationIcon>Assets\Player.ico</ApplicationIcon>
@@ -14,5 +14,7 @@
   <ItemGroup>
     <EmbeddedResource Include="riotgames.pem" />
     <Resource Include="Assets\*.png;Assets\Player.ico" />
+    <Compile Remove="tests\**\*.cs" />
+    <InternalsVisibleTo Include="BPMusic.Tests" />
   </ItemGroup>
 </Project>
